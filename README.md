@@ -172,9 +172,7 @@ the checkpoint flow.
 6. ✅ Combined report — static findings + measured counts cross-referenced in one report, with
    automatic "hidden hotspot" / "confirmed hotspot" takeaways
 7. Overdraw screenshot capture + color-bucket scoring — not yet started
-8. AI layer — pluggable suggestion provider (OpenAI/Anthropic/Gemini/local), `PasswordSafe`-backed
-   key storage, findings-only payload (no raw source sent unless explicitly opted in)
-9. Marketplace polish — packaging, licensing, configurable rule set, docs
+8. Marketplace polish — packaging, licensing, configurable rule set, docs
 
 ## Extending checks
 
