@@ -1,0 +1,14 @@
+# Security Keys & Certificates (CRITICAL!)
+private.pem
+chain.crt
+
+# Local passwords and environment configurations
+local.properties
+
+# Gradle build folders and cache
+.gradle/
+build/
+
+# IntelliJ IDEA specific files
+.idea/
+*.iml

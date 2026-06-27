@@ -1,0 +1,310 @@
+<!-- Plugin Configuration File. Read more: https://plugins.jetbrains.com/docs/intellij/plugin-configuration-file.html -->
+<idea-plugin>
+    <id>com.perfcompanion.composeperfcompanion</id>
+    <name>ComposeLens</name>
+    <vendor email="pankaj.singh.dev9@gmail.com" url="https://github.com/pankajsoni19/composelens">DevCoder1216</vendor>
+
+    <description><![CDATA[
+<p>
+  <b>ComposeLens</b> is a performance analysis tool for Jetpack Compose, built for
+  Android TV and mobile. Right-click inside any <code>@Composable</code> function and get a
+  complete picture of its performance risk — static analysis across the full call tree, live
+  recomposition counts from a real device, and GPU overdraw measurement with screenshots — all
+  without leaving Android Studio.
+</p>
+
+<p>
+  Designed for production codebases. Tested on Demo App on TV — a multi-module Compose app
+  spanning 74+ composables, two git repos, and a real Android TV device.
+</p>
+
+<br/>
+
+<h2>What it does</h2>
+
+<h3>🔬 Static Analysis — full call tree, not just the function you click</h3>
+<p>
+  The analyzer walks the real PSI call graph from your caret position, resolving cross-file and
+  cross-module references, and runs five independent checks on every composable it reaches:
+</p>
+<ul>
+  <li>
+    <b>Unstable parameters</b> — raw <code>List&lt;T&gt;</code>, <code>Map</code>, <code>Set</code>,
+    <code>Array</code> as parameters prevent Compose from skipping recomposition. Flags them and
+    suggests <code>ImmutableList</code> or <code>@Stable</code> wrappers. Skips parameters already
+    typed as <code>kotlinx.collections.immutable</code> types — no false positives.
+  </li>
+  <li>
+    <b>Missing list keys</b> — <code>items()</code> and <code>itemsIndexed()</code> without a
+    <code>key = { }</code> parameter force Compose to recompose every item on any list change.
+    Caught in production: <code>ChannelTabsList</code>, <code>OTPKeyboardView</code>,
+    <code>BundlingRecommendPlansRow</code>.
+  </li>
+  <li>
+    <b>Unmemoized computation</b> — <code>Regex()</code>, <code>filter()</code>,
+    <code>sortedBy()</code>, <code>map()</code>, <code>groupBy()</code> running unwrapped in a
+    composable body re-execute on every recomposition. Caught in production: two bare
+    <code>Regex()</code> calls and a <code>sortedBy()</code> in <code>StyledPlanText</code>.
+    Does not flag trivial literal-collection chains like <code>listOf(1,2,3).map { }</code>.
+  </li>
+  <li>
+    <b>Inline data-layer construction</b> — <code>UserRepository().getUser()</code> constructs a
+    new object on every recomposition. Only flags constructor-then-chain patterns; stored references
+    like <code>viewModel.load()</code> are never flagged.
+  </li>
+  <li>
+    <b>GPU overdraw risk</b> — chained <code>.background().background()</code>, mixing
+    <code>background()</code> with <code>drawBehind { }</code> on the same element, and
+    backgrounds inside lazy-list item scopes. Caught in production:
+    <code>OTTDialogBackground</code> (background + drawBehind on same composable),
+    <code>BundlingMoreDetailsScreen</code> and <code>ChannelTabDetail</code> (lazy-item backgrounds
+    on an Android TV screen).
+  </li>
+</ul>
+
+<h3>📊 Risk Scoring &amp; Report</h3>
+<p>
+  Every composable in the scanned tree gets a weighted risk score (HIGH finding = 3pts, MEDIUM = 1pt).
+  The HTML/PDF report lists all findings by composable, shows the score ranking, and includes
+  exact file paths and line numbers. Open in browser → Cmd+P → Save as PDF for pull request reviews.
+</p>
+<p>
+  Real output: 74 composables scanned, 7 HIGH findings, 29 MEDIUM findings, 4 overdraw risks — all
+  with file paths pointing into the real source tree across two modules
+  (<code>iptv-home</code> and <code>airtel-unified-sdk</code>).
+</p>
+
+<h3>📸 Runtime Overdraw Capture — GPU screenshot analysis</h3>
+<p>
+  Enables Android's built-in GPU overdraw visualization on the device, takes a screenshot via
+  <code>adb exec-out screencap</code>, and bucket-scores every pixel by overdraw depth:
+</p>
+<ul>
+  <li>True color = 1× draw (no overdraw)</li>
+  <li>🔵 Blue = 2× draws (acceptable)</li>
+  <li>🟢 Green = 3× draws (investigate)</li>
+  <li>🔴 Light red = 4× draws (problematic)</li>
+  <li>🔴 Dark red = 5×+ draws (fix urgently)</li>
+</ul>
+<p>
+  Produces a weighted overdraw score and cross-references pixel measurements with static
+  <code>OVERDRAW_*</code> findings from the same composable. Overdraw visualization is always
+  disabled after capture — the device is never left in debug mode.
+</p>
+<p>
+  Real output: 4 captures across BundlingDetailsDialog, BundlingMoreDetailsScreen,
+  CustomiseServicesScreen, and UpgradeDTHPostPaidPlansScreen — each with full pixel breakdown,
+  HWUI layer data, and correlated static findings — embedded directly in the final HTML report.
+</p>
+
+<h3>⚡ Live Recomposition Counting</h3>
+<p>
+  Injects <code>SideEffect { println("RECOMP_...") }</code> into every composable in the call
+  tree, commits the changes as a git checkpoint (so they can always be reverted safely), runs
+  the app on device, then reads logcat and counts recompositions per composable. Results are
+  cross-referenced with static findings to distinguish confirmed hotspots (high counts + findings)
+  from hidden hotspots (high counts, no static findings).
+</p>
+<p>
+  Git safety: per-repo checkpoint commits with hook-skipping, canonical-path-aware multi-repo
+  support, and atomic rollback if any repo's checkpoint fails.
+</p>
+
+<br/>
+
+<h2>Menu actions — right-click inside any @Composable</h2>
+<p>All actions appear under <b>ComposeLens</b> in the editor right-click menu. Place your caret
+inside a <code>@Composable</code> function body before right-clicking.</p>
+
+<h3>🔬 Analyze Composable Performance</h3>
+<p>Runs all five static checks across the full composable call tree rooted at the function your
+caret is in. Walks cross-file and cross-module PSI references, stops at library boundaries, and
+caps at 150 composables. Opens an inline Markdown report with every finding — check ID, severity,
+file path, line number, and a specific fix suggestion. Also computes a weighted risk score per
+composable (HIGH = 3pts, MEDIUM = 1pt) and shows a ranking so you know where to start.</p>
+<p><b>When to use:</b> first action to run on any new screen or before a pull request.</p>
+
+<h3>🎨 Analyze Overdraw Risks</h3>
+<p>Focused version of the above — runs only the three GPU overdraw checks across the call tree
+and opens a dedicated overdraw report. Faster than the full analysis when you already know
+performance is fine but want to specifically audit rendering cost.</p>
+<p>Detects: chained <code>.background().background()</code> on the same element, mixing
+<code>background()</code> with <code>drawBehind { }</code>, and backgrounds inside lazy-list
+item scopes (on Android TV a 20-item list with per-item backgrounds = 20× fill-rate cost per frame).</p>
+<p><b>When to use:</b> after receiving jank reports on TV, or when auditing list-heavy screens.</p>
+
+<h3>📸 Capture Overdraw Screenshot</h3>
+<p>Two-step runtime overdraw measurement directly from a connected device or emulator:</p>
+<ol>
+  <li>Run this action — ComposeLens auto-detects <code>adb</code>, lists connected devices,
+      enables Android's GPU overdraw visualization (<code>setprop debug.hwui.overdraw show_overdraw</code>),
+      and shows a confirmation with the color legend.</li>
+  <li>Navigate to the screen you want to measure in your running app.</li>
+  <li>Right-click → <b>ComposeLens → Capture Overdraw Screenshot</b> — the plugin takes a
+      screenshot via <code>adb exec-out screencap -p</code>, immediately disables overdraw
+      visualization (the device is never left in debug mode), bucket-scores every pixel by
+      overdraw tier, and opens a combined report with the annotated screenshot embedded inline.</li>
+</ol>
+<p>The report shows: weighted overdraw score (0.0 = perfect), pixel breakdown by tier,
+the screenshot with overdraw colors active, HWUI layer data, and any static
+<code>OVERDRAW_*</code> findings from the same composable cross-referenced side-by-side.</p>
+<p><b>When to use:</b> to confirm or rule out overdraw as the cause of jank on a specific screen.</p>
+
+<h3>⚡ Inject Recomposition Tracking</h3>
+<p>Instruments every composable in the call tree with a <code>SideEffect { println("RECOMP_FunctionName_hash") }</code>
+counter. Before injecting, commits any uncommitted tracked files as a git checkpoint (so your
+working tree stays clean and the injection is always safely reversible). Supports multiple git
+repos in the same scan — each gets its own checkpoint commit.</p>
+<p><b>When to use:</b> when static analysis found potential issues and you want to confirm which
+composables actually recompose at runtime, and how many times.</p>
+
+<h3>↩️ Revert Recomposition Tracking</h3>
+<p>Removes all injected <code>SideEffect</code> counters and restores the original source files.
+Uses two strategies: in-memory file snapshots captured at inject time (instant, session-scoped),
+and git soft-reset to the pre-inject SHA (durable, survives IDE restarts). If the IDE crashed
+mid-session, the git revert still works — run this action and the instrumented commits are
+unwound cleanly.</p>
+<p><b>When to use:</b> after you've finished measuring — always revert before committing or pushing.</p>
+
+<h3>▶️ Start Performance Capture</h3>
+<p>Prepares the device for a recomposition measurement session. Clears logcat so previous
+recomposition counts don't pollute the measurement. Optionally runs a Gradle install task
+(<code>installDebug</code> or custom) so the instrumented build is deployed automatically.
+Stores the device serial so subsequent actions use the same device without prompting.</p>
+<p><b>When to use:</b> immediately after injecting recomposition tracking and before launching
+the app through the screen you want to measure.</p>
+
+<h3>⏹ Stop Capture &amp; Show Report</h3>
+<p>Reads the logcat dump from the connected device, counts how many times each
+<code>RECOMP_*</code> tag appeared, and opens a combined Markdown report. The report
+cross-references counts with static findings to surface two insight types:</p>
+<ul>
+  <li><b>Confirmed hotspot</b> — high recomposition count AND static findings. Fix immediately.</li>
+  <li><b>Hidden hotspot</b> — high recomposition count but no static findings. ComposeLens
+      flagged something the static checks couldn't see (e.g. state being read in a parent scope).</li>
+</ul>
+<p><b>When to use:</b> after exercising the screen under test — scroll, interact, trigger the
+state changes you care about — then run this to capture the counts.</p>
+
+<h3>📄 Generate PR Report (HTML/PDF)</h3>
+<p>Generates a self-contained HTML file combining everything collected in the session: static
+findings table, risk score ranking chart, recomposition counts bar chart (top 15 composables),
+overdraw screenshot captures with pixel breakdowns, HWUI layer data, and the full findings list
+with file paths and line numbers. The HTML file is written to a temp path and opened in your
+default browser automatically.</p>
+<p><b>To save as PDF:</b> in the browser, press <code>Cmd+P</code> (macOS) or <code>Ctrl+P</code>
+(Windows/Linux) → set destination to "Save as PDF" → Save. The resulting PDF is suitable for
+attaching to pull requests or sharing with the team.</p>
+<p><b>When to use:</b> at the end of a full analysis session — after running static analysis,
+capturing overdraw screenshots, and measuring recomposition counts — to produce a single
+shareable document.</p>
+
+<br/>
+
+<h2>Typical workflow for a full report</h2>
+<ol>
+  <li>Open the Kotlin file containing the screen-level composable you want to audit.</li>
+  <li>Place caret inside the <code>@Composable</code> function body.</li>
+  <li>Right-click → <b>ComposeLens → Analyze Composable Performance</b>. Review findings inline.</li>
+  <li>Right-click → <b>ComposeLens → Inject Recomposition Tracking</b>. Wait for git checkpoint.</li>
+  <li>Right-click → <b>ComposeLens → Start Performance Capture</b>. App installs (or run it yourself).</li>
+  <li>Exercise the screen — scroll, interact, trigger the states you care about.</li>
+  <li>Right-click → <b>ComposeLens → Stop Capture &amp; Show Report</b>. See recomposition counts.</li>
+  <li>Right-click → <b>ComposeLens → Capture Overdraw Screenshot</b>. Navigate to the screen on
+      device, then run the second part of the action to take the screenshot.</li>
+  <li>Right-click → <b>ComposeLens → Revert Recomposition Tracking</b>. Source files restored.</li>
+  <li>Right-click → <b>ComposeLens → Generate PR Report (HTML/PDF)</b>. Browser opens the full
+      report → <code>Cmd+P</code> → Save as PDF → attach to your pull request.</li>
+</ol>
+
+<br/>
+
+<h2>Requirements</h2>
+<ul>
+  <li>Android Studio Hedgehog (2023.1) or newer / IntelliJ IDEA with Kotlin plugin</li>
+  <li>Kotlin plugin (bundled in Android Studio)</li>
+  <li>For runtime features: <code>adb</code> on PATH or <code>ANDROID_HOME</code> set</li>
+  <li>For recomposition tracking: project must be in a git repository</li>
+</ul>
+    ]]></description>
+
+    <change-notes><![CDATA[
+<h3>1.0.0</h3>
+<ul>
+  <li>Five independent static checks: unstable parameters, missing list keys, unmemoized
+      computation, inline data-layer construction, GPU overdraw risk</li>
+  <li>Full PSI call-graph walk — cross-file and cross-module, library boundaries excluded</li>
+  <li>Weighted risk scoring with composable-level ranking</li>
+  <li>Runtime overdraw screenshot capture: GPU overdraw visualization via adb, pixel bucket
+      analysis, confidence scoring, HWUI layer data</li>
+  <li>Runtime recomposition counting via SideEffect log injection with git checkpoint/revert</li>
+  <li>Multi-repo git safety: canonical-path-aware, atomic rollback, hook-skipping commits</li>
+  <li>Combined HTML/PDF report with charts, embedded screenshots, and full findings table</li>
+</ul>
+    ]]></change-notes>
+
+    <depends>com.intellij.modules.platform</depends>
+    <depends>org.jetbrains.kotlin</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <projectService serviceImplementation="com.perfcompanion.instrumentation.InstrumentationStateService"/>
+    </extensions>
+
+    <extensions defaultExtensionNs="org.jetbrains.kotlin">
+        <supportsKotlinPluginMode supportsK2="true" />
+    </extensions>
+
+    <actions>
+        <group id="com.perfcompanion.ActionGroup" text="ComposeLens" popup="true">
+            <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+
+            <action id="com.perfcompanion.AnalyzeComposablePerf"
+                    class="com.perfcompanion.actions.AnalyzeComposablePerfAction"
+                    text="Analyze Composable Performance"
+                    description="Static checks + overdraw risk on this composable and everything it calls"/>
+
+            <action id="com.perfcompanion.AnalyzeOverdrawRisk"
+                    class="com.perfcompanion.actions.AnalyzeOverdrawRiskAction"
+                    text="Analyze Overdraw Risks"
+                    description="Focused overdraw risk report — chained backgrounds, draw + background combos, lazy-item backgrounds"/>
+
+            <separator/>
+
+            <action id="com.perfcompanion.CaptureOverdrawScreenshot"
+                    class="com.perfcompanion.actions.CaptureOverdrawScreenshotAction"
+                    text="Capture Overdraw Screenshot"
+                    description="Enable overdraw visualization on device, navigate to your screen, capture + analyze pixel overdraw distribution"/>
+
+            <separator/>
+
+            <action id="com.perfcompanion.InjectRecompositionTracking"
+                    class="com.perfcompanion.actions.InjectRecompositionTrackingAction"
+                    text="Inject Recomposition Tracking"
+                    description="Temporarily insert SideEffect log counters into this composable and everything it calls"/>
+
+            <action id="com.perfcompanion.RevertInstrumentation"
+                    class="com.perfcompanion.actions.RevertInstrumentationAction"
+                    text="Revert Recomposition Tracking"
+                    description="Restore original source after instrumentation via git revert or in-memory snapshot"/>
+
+            <separator/>
+
+            <action id="com.perfcompanion.StartPerformanceCapture"
+                    class="com.perfcompanion.actions.StartPerformanceCaptureAction"
+                    text="Start Performance Capture"
+                    description="Choose: run the app yourself (plugin clears logcat) or let the plugin run a Gradle install task first"/>
+
+            <action id="com.perfcompanion.StopCaptureAndReport"
+                    class="com.perfcompanion.actions.StopCaptureAndReportAction"
+                    text="Stop Capture &amp; Show Report"
+                    description="Read recomposition counts from logcat and open a combined report"/>
+
+            <separator/>
+
+            <action id="com.perfcompanion.GeneratePdfReport"
+                    class="com.perfcompanion.actions.GeneratePdfReportAction"
+                    text="Generate PR Report (HTML/PDF)"
+                    description="Generate a full HTML report with charts — open in browser and Ctrl+P to save as PDF"/>
+        </group>
+    </actions>
+</idea-plugin>
