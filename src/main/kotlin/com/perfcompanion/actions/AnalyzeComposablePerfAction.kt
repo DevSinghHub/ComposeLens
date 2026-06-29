@@ -13,8 +13,10 @@ import com.intellij.openapi.ui.Messages
 import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.testFramework.LightVirtualFile
 import com.perfcompanion.analysis.ComposablePerfAnalyzer
+import com.perfcompanion.instrumentation.InstrumentationStateService
 import com.perfcompanion.model.PerformanceReport
 import com.perfcompanion.report.MarkdownReportGenerator
+import com.intellij.openapi.components.service
 import org.jetbrains.kotlin.psi.KtNamedFunction
 
 class AnalyzeComposablePerfAction : AnAction() {
@@ -55,6 +57,11 @@ class AnalyzeComposablePerfAction : AnAction() {
                 }
                 val markdown = MarkdownReportGenerator.generate(report)
                 ApplicationManager.getApplication().invokeLater {
+                    // Store in session state so it is included in the Generate Report PDF
+                    val state = project.service<InstrumentationStateService>()
+                    state.recordStaticRecompositionReport(
+                        InstrumentationStateService.StaticRecompositionReport(report = report)
+                    )
                     openReport(project, function.name ?: "report", markdown)
                 }
             }

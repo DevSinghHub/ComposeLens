@@ -46,32 +46,23 @@ object MergedReportGenerator {
         instrumented: List<InstrumentationStateService.InstrumentedFunction>,
         counts: Map<String, Int>
     ): List<Row> {
-        // Key findings by "filePath:functionName" to avoid silently merging findings from two
-        // composables that share a name (overloads or same name in different files).
-        // For composables where we have a filePath from the instrumented list, use that.
-        // Fall back to name-only for findings where file info is unavailable (shouldn't happen
-        // in practice since Finding always records the filePath).
-        val findingsByFileAndName: Map<String, List<Finding>> =
-            staticReport?.findings?.groupBy { "${it.filePath}::${it.functionName}" }.orEmpty()
-        // Also keep a name-only index as a fallback for any composables whose file path
-        // didn't survive round-tripping (e.g. scratch files with empty paths).
-        val findingsByName: Map<String, List<Finding>> =
-            staticReport?.findings?.groupBy { it.functionName }.orEmpty()
-
-        val riskByFileAndName = staticReport?.riskScores
+        // Key strictly by "filePath::functionName". This is the only correct key because
+        // two composables with the same name in different files (e.g. Header in HomeScreen.kt
+        // and Header in DetailScreen.kt) are distinct functions — they get distinct log tags,
+        // distinct counts, and distinct findings. A name-only fallback would silently attach
+        // the wrong findings to the wrong composable, so there is no fallback here.
+        val findingsByKey = staticReport?.findings
+            ?.groupBy { "${it.filePath}::${it.functionName}" }.orEmpty()
+        val riskByKey = staticReport?.riskScores
             ?.associateBy { "${it.filePath}::${it.composableName}" }.orEmpty()
-        val riskByName = staticReport?.riskScores
-            ?.associateBy { it.composableName }.orEmpty()
 
         return instrumented.map { fn ->
+            val key      = "${fn.filePath}::${fn.name}"
             val measured = counts[fn.logTag] ?: 0
-            // Prefer the precise file+name key; fall back to name-only.
-            val fileKey = "${fn.filePath}::${fn.name}"
-            val findings = findingsByFileAndName[fileKey]
-                ?: findingsByName[fn.name].orEmpty()
-            val riskScore = riskByFileAndName[fileKey] ?: riskByName[fn.name]
-            val tier = riskScore?.tier ?: RiskTier.MINIMAL
-            val score = riskScore?.score ?: 0
+            val findings = findingsByKey[key].orEmpty()
+            val riskScore = riskByKey[key]
+            val tier      = riskScore?.tier ?: RiskTier.MINIMAL
+            val score     = riskScore?.score ?: 0
             val hasFindings = findings.isNotEmpty()
             val insight = when {
                 measured >= VERY_HIGH_COUNT && !hasFindings -> InsightKind.HIDDEN_HOTSPOT
@@ -92,6 +83,15 @@ object MergedReportGenerator {
         appendLine("Static analysis + measured recomposition counts from the same session, merged.")
         appendLine()
 
+        // Build a display label for each row: "Name" when the name is unique across all rows,
+        // "Name (File.kt)" when two or more rows share the same function name (different files).
+        val nameCount = rows.groupingBy { it.name }.eachCount()
+        fun Row.label(): String {
+            if ((nameCount[name] ?: 0) <= 1) return name
+            val fileName = filePath.substringAfterLast('/').substringAfterLast('\\')
+            return "$name ($fileName)"
+        }
+
         // ── Key takeaways ──────────────────────────────────────────────────────────────
         val hidden = rows.filter { it.insight == InsightKind.HIDDEN_HOTSPOT }
         val confirmed = rows.filter { it.insight == InsightKind.CONFIRMED_HOTSPOT }
@@ -106,23 +106,23 @@ object MergedReportGenerator {
             appendLine("### 🔴 Hidden hotspots — high recomposition, no static findings of their own")
             appendLine()
             appendLine("These composables recompose a lot but have nothing wrong internally. " +
-                "Something upstream is triggering them unnecessarily — usually an unstable parameter, " +
-                "a missing list key, or unmemoized state passed in from a parent composable.")
+                    "Something upstream is triggering them unnecessarily — usually an unstable parameter, " +
+                    "a missing list key, or unmemoized state passed in from a parent composable.")
             appendLine()
             for (row in hidden) {
-                appendLine("**`${row.name}`** — ${row.measuredCount} recompositions")
+                appendLine("**`${row.label()}`** — ${row.measuredCount} recompositions")
                 val callers = rows.filter { caller ->
                     caller.name != row.name && caller.measuredCount > 0 &&
-                        caller.findings.any { it.checkId == "MISSING_LIST_KEY" || it.checkId == "UNSTABLE_PARAMETER" }
+                            caller.findings.any { it.checkId == "MISSING_LIST_KEY" || it.checkId == "UNSTABLE_PARAMETER" }
                 }
                 if (callers.isNotEmpty()) {
                     appendLine("Composables above it that have unstable-parameter or missing-key findings:")
                     for (caller in callers) {
-                        appendLine("- `${caller.name}` (${caller.findings.size} finding(s), " +
-                            "${caller.measuredCount} recompositions) → `${caller.filePath}:${caller.lineNumber}`")
+                        appendLine("- `${caller.label()}` (${caller.findings.size} finding(s), " +
+                                "${caller.measuredCount} recompositions) → `${caller.filePath}:${caller.lineNumber}`")
                     }
                 } else {
-                    appendLine("Look at what calls `${row.name}` for:")
+                    appendLine("Look at what calls `${row.label()}` for:")
                     appendLine("- Parameters typed as `List<T>` / `Map<K,V>` without `@Stable`/`@Immutable`")
                     appendLine("- `items(...)` / `itemsIndexed(...)` calls without a `key = { ... }` argument")
                     appendLine("- State reads (e.g. `collectAsState()`) happening in a parent scope that recomposes too broadly")
@@ -135,7 +135,7 @@ object MergedReportGenerator {
             appendLine("### 🔴 Confirmed hotspots — high recomposition, static findings likely explain it")
             appendLine()
             for (row in confirmed) {
-                appendLine("**`${row.name}`** — ${row.measuredCount} recompositions, ${row.findings.size} finding(s)")
+                appendLine("**`${row.label()}`** — ${row.measuredCount} recompositions, ${row.findings.size} finding(s)")
                 appendLine("`${row.filePath}:${row.lineNumber}`")
                 appendLine()
                 renderFindings(row.findings)
@@ -157,7 +157,7 @@ object MergedReportGenerator {
         appendLine("| Composable | Measured | Static Risk | Findings | Status |")
         appendLine("|---|---|---|---|---|")
         for (row in rows) {
-            val link = "[${row.name}](file://${row.filePath})"
+            val link = "[${row.label()}](file://${row.filePath})"
             val status = when (row.insight) {
                 InsightKind.HIDDEN_HOTSPOT -> "🔴 Hidden hotspot"
                 InsightKind.CONFIRMED_HOTSPOT -> "🔴 Confirmed hotspot"
@@ -181,9 +181,9 @@ object MergedReportGenerator {
 
             for (row in rowsWithFindings) {
                 val urgency = if (row.measuredCount >= VERY_HIGH_COUNT) " ← actively recomposing heavily"
-                              else if (row.measuredCount >= NOTABLE_COUNT) " ← recomposing notably"
-                              else ""
-                appendLine("### `${row.name}`$urgency")
+                else if (row.measuredCount >= NOTABLE_COUNT) " ← recomposing notably"
+                else ""
+                appendLine("### `${row.label()}`$urgency")
                 appendLine("`${row.filePath}:${row.lineNumber}`")
                 appendLine()
                 renderFindings(row.findings)
@@ -195,7 +195,7 @@ object MergedReportGenerator {
             appendLine("## Findings in composables not triggered this journey")
             appendLine()
             appendLine("These composables have static findings but didn't recompose in this run — " +
-                "they may matter in other user flows.")
+                    "they may matter in other user flows.")
             appendLine()
             for (row in staticOnly) {
                 appendLine("- `${row.name}` — ${row.findings.size} finding(s) at `${row.filePath}:${row.lineNumber}`")

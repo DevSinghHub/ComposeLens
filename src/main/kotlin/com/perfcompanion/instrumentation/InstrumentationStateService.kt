@@ -49,12 +49,38 @@ class InstrumentationStateService {
         val capturedAt: java.time.LocalDateTime = java.time.LocalDateTime.now()
     )
 
+    /**
+     * Result from "Analyze Composable Performance" (static recomposition analysis).
+     * Stored so it can be included in the final PDF report independently of the
+     * Inject/Capture flow.
+     */
+    data class StaticRecompositionReport(
+        val report: PerformanceReport,
+        val analyzedAt: java.time.LocalDateTime = java.time.LocalDateTime.now()
+    )
+
+    /**
+     * Result from "Analyze Overdraw Risks" (static overdraw check without a screenshot).
+     * Stored so it can be included in the final PDF report.
+     */
+    data class OverdrawRiskReport(
+        val rootComposable: String,
+        val scannedComposables: List<String>,
+        val findings: List<com.perfcompanion.model.Finding>,
+        val analyzedAt: java.time.LocalDateTime = java.time.LocalDateTime.now()
+    ) {
+        val highCount: Int get() = findings.count { it.severity == com.perfcompanion.model.Severity.HIGH }
+        val mediumCount: Int get() = findings.count { it.severity == com.perfcompanion.model.Severity.MEDIUM }
+    }
+
     private var snapshots: Map<VirtualFile, String> = emptyMap()
     private var instrumented: List<InstrumentedFunction> = emptyList()
     private var staticReport: PerformanceReport? = null
     private var repoGitStates: List<RepoGitState> = emptyList()
     private var capturedCounts: Map<String, Int> = emptyMap()
     private var overdrawCaptureReports: MutableList<OverdrawCaptureReport> = mutableListOf()
+    private var staticRecompositionReports: MutableList<StaticRecompositionReport> = mutableListOf()
+    private var overdrawRiskReports: MutableList<OverdrawRiskReport> = mutableListOf()
 
     var captureAdbPath: String? = null
         private set
@@ -77,16 +103,48 @@ class InstrumentationStateService {
         overdrawCaptureReports.add(report)
     }
 
+    fun recordStaticRecompositionReport(report: StaticRecompositionReport) {
+        staticRecompositionReports.add(report)
+    }
+
+    fun recordOverdrawRiskReport(report: OverdrawRiskReport) {
+        overdrawRiskReports.add(report)
+    }
+
     fun currentSnapshots(): Map<VirtualFile, String>       = snapshots
     fun currentInstrumented(): List<InstrumentedFunction>  = instrumented
     fun currentStaticReport(): PerformanceReport?          = staticReport
     fun currentGitStates(): List<RepoGitState>             = repoGitStates
     fun currentCounts(): Map<String, Int>                  = capturedCounts
     fun currentOverdrawCaptureReports(): List<OverdrawCaptureReport> = overdrawCaptureReports.toList()
+    fun currentStaticRecompositionReports(): List<StaticRecompositionReport> = staticRecompositionReports.toList()
+    fun currentOverdrawRiskReports(): List<OverdrawRiskReport> = overdrawRiskReports.toList()
 
     fun markCaptureStarted(adbPath: String, deviceSerial: String?) {
         captureAdbPath = adbPath
         captureDeviceSerial = deviceSerial
+    }
+
+    fun removeOverdrawCaptureReport(index: Int) {
+        if (index in overdrawCaptureReports.indices) overdrawCaptureReports.removeAt(index)
+    }
+
+    fun removeStaticRecompositionReport(index: Int) {
+        if (index in staticRecompositionReports.indices) staticRecompositionReports.removeAt(index)
+    }
+
+    fun removeOverdrawRiskReport(index: Int) {
+        if (index in overdrawRiskReports.indices) overdrawRiskReports.removeAt(index)
+    }
+
+    fun clearStaticReport() {
+        staticReport   = null
+        instrumented   = emptyList()
+        capturedCounts = emptyMap()
+    }
+
+    fun clearRecompositionCounts() {
+        capturedCounts = emptyMap()
     }
 
     fun clearCapture() {
@@ -101,6 +159,8 @@ class InstrumentationStateService {
         repoGitStates = emptyList()
         capturedCounts = emptyMap()
         overdrawCaptureReports = mutableListOf()
+        staticRecompositionReports = mutableListOf()
+        overdrawRiskReports = mutableListOf()
         clearCapture()
     }
 }

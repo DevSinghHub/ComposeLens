@@ -27,9 +27,15 @@ object HtmlPdfReportGenerator {
         staticReport: PerformanceReport?,
         instrumented: List<InstrumentationStateService.InstrumentedFunction>,
         counts: Map<String, Int>,
-        overdrawCaptures: List<InstrumentationStateService.OverdrawCaptureReport> = emptyList()
+        overdrawCaptures: List<InstrumentationStateService.OverdrawCaptureReport> = emptyList(),
+        staticRecompositionReports: List<InstrumentationStateService.StaticRecompositionReport> = emptyList(),
+        overdrawRiskReports: List<InstrumentationStateService.OverdrawRiskReport> = emptyList()
     ): String {
-        val rootName = staticReport?.rootComposable ?: overdrawCaptures.firstOrNull()?.composableName ?: "Composable"
+        val rootName = staticReport?.rootComposable
+            ?: staticRecompositionReports.firstOrNull()?.report?.rootComposable
+            ?: overdrawRiskReports.firstOrNull()?.rootComposable
+            ?: overdrawCaptures.firstOrNull()?.composableName
+            ?: "Composable"
         val hasCounts = instrumented.isNotEmpty()
 
         val perfFindings = staticReport?.findings?.filter { !it.checkId.startsWith("OVERDRAW") } ?: emptyList()
@@ -41,10 +47,27 @@ object HtmlPdfReportGenerator {
         return buildString {
             appendLine(htmlHead(rootName))
             appendLine("<body>")
-            appendLine(header(rootName, staticReport, overdrawCaptures))
-            appendLine(summaryCards(staticReport, instrumented, counts, overdrawCaptures))
+            appendLine(header(rootName, staticReport, overdrawCaptures, staticRecompositionReports, overdrawRiskReports))
+            appendLine(summaryCards(staticReport, instrumented, counts, overdrawCaptures, staticRecompositionReports, overdrawRiskReports))
+
+            // ── Static Recomposition Analysis sections (from Analyze Composable Perf) ──
+            if (staticRecompositionReports.isNotEmpty()) {
+                appendLine(staticRecompositionReportsDivider(staticRecompositionReports.size))
+                staticRecompositionReports.forEachIndexed { idx, r ->
+                    appendLine(staticRecompositionSection(r, idx + 1, staticRecompositionReports.size))
+                }
+            }
+
+            // ── Overdraw Risk Analysis sections (from Analyze Overdraw Risks) ──
+            if (overdrawRiskReports.isNotEmpty()) {
+                appendLine(overdrawRiskReportsDivider(overdrawRiskReports.size))
+                overdrawRiskReports.forEachIndexed { idx, r ->
+                    appendLine(overdrawRiskSection(r, idx + 1, overdrawRiskReports.size))
+                }
+            }
+
             if (hasCounts) appendLine(recompositionChart(topRows, maxCount))
-            // Static overdraw section (from static analysis, not screenshot captures)
+            // Static overdraw section (from static analysis via Inject flow, not screenshot captures)
             if (overdrawFindings.isNotEmpty()) appendLine(staticOverdrawSection(overdrawFindings))
             appendLine(riskGaugeSection(staticReport))
             appendLine(findingsSection(perfFindings, overdrawFindings, instrumented, counts))
@@ -62,22 +85,43 @@ object HtmlPdfReportGenerator {
 
     // ── Data model ────────────────────────────────────────────────────────────────────
 
-    private data class ChartRow(val name: String, val count: Int, val tier: RiskTier, val hasFindings: Boolean)
+    private data class ChartRow(
+        val name: String,
+        val filePath: String,
+        val displayLabel: String,   // name only, or "Name (File.kt)" when a name collision exists
+        val count: Int,
+        val tier: RiskTier,
+        val hasFindings: Boolean
+    )
 
     private fun buildTopRows(
         staticReport: PerformanceReport?,
         instrumented: List<InstrumentationStateService.InstrumentedFunction>,
         counts: Map<String, Int>
     ): List<ChartRow> {
-        val riskByName = staticReport?.riskScores?.associateBy { it.composableName } ?: emptyMap()
-        val findingsByName = staticReport?.findings?.groupBy { it.functionName } ?: emptyMap()
+        // Key by filePath::name so same-named composables in different files never collide.
+        val riskByKey     = staticReport?.riskScores?.associateBy { "${it.filePath}::${it.composableName}" } ?: emptyMap()
+        val findingsByKey = staticReport?.findings?.groupBy { "${it.filePath}::${it.functionName}" } ?: emptyMap()
+
+        // Detect name collisions so we can append the filename as a disambiguator in chart labels.
+        val nameCount = instrumented.groupingBy { it.name }.eachCount()
+
         return instrumented
             .map { fn ->
+                val key = "${fn.filePath}::${fn.name}"
+                val displayLabel = if ((nameCount[fn.name] ?: 0) > 1) {
+                    val fileName = fn.filePath.substringAfterLast('/').substringAfterLast('\\')
+                    "${fn.name} ($fileName)"
+                } else {
+                    fn.name
+                }
                 ChartRow(
-                    name = fn.name,
-                    count = counts[fn.logTag] ?: 0,
-                    tier = riskByName[fn.name]?.tier ?: RiskTier.MINIMAL,
-                    hasFindings = !findingsByName[fn.name].isNullOrEmpty()
+                    name         = fn.name,
+                    filePath     = fn.filePath,
+                    displayLabel = displayLabel,
+                    count        = counts[fn.logTag] ?: 0,
+                    tier         = riskByKey[key]?.tier ?: RiskTier.MINIMAL,
+                    hasFindings  = !findingsByKey[key].isNullOrEmpty()
                 )
             }
             .sortedByDescending { it.count }
@@ -164,11 +208,21 @@ object HtmlPdfReportGenerator {
     private fun header(
         rootName: String,
         staticReport: PerformanceReport?,
-        overdrawCaptures: List<InstrumentationStateService.OverdrawCaptureReport>
+        overdrawCaptures: List<InstrumentationStateService.OverdrawCaptureReport>,
+        staticRecompositionReports: List<InstrumentationStateService.StaticRecompositionReport> = emptyList(),
+        overdrawRiskReports: List<InstrumentationStateService.OverdrawRiskReport> = emptyList()
     ): String {
         val now = java.time.LocalDateTime.now().toString().take(16).replace("T", " ")
         val subtitle = buildList<String> {
-            if (staticReport != null) add("Static analysis: <strong>${staticReport.rootComposable}</strong>")
+            if (staticRecompositionReports.isNotEmpty()) {
+                val names = staticRecompositionReports.map { it.report.rootComposable }.distinct()
+                add("Static recomposition analysis: <strong>${names.joinToString(", ")}</strong>")
+            }
+            if (overdrawRiskReports.isNotEmpty()) {
+                val names = overdrawRiskReports.map { it.rootComposable }.distinct()
+                add("Overdraw risk analysis: <strong>${names.joinToString(", ")}</strong>")
+            }
+            if (staticReport != null) add("Inject static analysis: <strong>${staticReport.rootComposable}</strong>")
             if (overdrawCaptures.isNotEmpty()) {
                 val names = overdrawCaptures.map { it.composableName }.distinct()
                 add("Overdraw captures: <strong>${names.joinToString(", ")}</strong>")
@@ -191,15 +245,25 @@ object HtmlPdfReportGenerator {
         staticReport: PerformanceReport?,
         instrumented: List<InstrumentationStateService.InstrumentedFunction>,
         counts: Map<String, Int>,
-        overdrawCaptures: List<InstrumentationStateService.OverdrawCaptureReport>
+        overdrawCaptures: List<InstrumentationStateService.OverdrawCaptureReport>,
+        staticRecompositionReports: List<InstrumentationStateService.StaticRecompositionReport> = emptyList(),
+        overdrawRiskReports: List<InstrumentationStateService.OverdrawRiskReport> = emptyList()
     ): String {
         val totalRecompositions = counts.values.sum()
         val maxRecompositions = counts.values.maxOrNull() ?: 0
-        val highFindings = staticReport?.highCount ?: 0
-        val mediumFindings = staticReport?.mediumCount ?: 0
-        val scannedCount = staticReport?.composablesScanned?.size ?: instrumented.size
-        val overdrawCount = staticReport?.findings?.count { it.checkId.startsWith("OVERDRAW") } ?: 0
+        val highFindings = (staticReport?.highCount ?: 0) +
+                staticRecompositionReports.sumOf { it.report.highCount } +
+                overdrawRiskReports.sumOf { it.highCount }
+        val mediumFindings = (staticReport?.mediumCount ?: 0) +
+                staticRecompositionReports.sumOf { it.report.mediumCount } +
+                overdrawRiskReports.sumOf { it.mediumCount }
+        val scannedCount = (staticReport?.composablesScanned?.size ?: instrumented.size) +
+                staticRecompositionReports.sumOf { it.report.composablesScanned.size }
+        val overdrawCount = (staticReport?.findings?.count { it.checkId.startsWith("OVERDRAW") } ?: 0) +
+                overdrawRiskReports.sumOf { it.findings.size }
         val captureCount = overdrawCaptures.size
+        val staticRecompCount = staticRecompositionReports.size
+        val overdrawRiskCount = overdrawRiskReports.size
 
         return """
 <div class="cards">
@@ -229,12 +293,210 @@ object HtmlPdfReportGenerator {
     <div class="num ${if (overdrawCount > 0) "orange" else "green"}">$overdrawCount</div>
     <div class="label">Overdraw Risks (static)</div>
   </div>
+  ${if (staticRecompCount > 0) """
+  <div class="stat-card">
+    <div class="num blue">$staticRecompCount</div>
+    <div class="label">Static Recomp. Analysis</div>
+  </div>""" else ""}
+  ${if (overdrawRiskCount > 0) """
+  <div class="stat-card">
+    <div class="num blue">$overdrawRiskCount</div>
+    <div class="label">Overdraw Risk Analysis</div>
+  </div>""" else ""}
   ${if (captureCount > 0) """
   <div class="stat-card">
     <div class="num blue">$captureCount</div>
     <div class="label">Overdraw Capture(s)</div>
   </div>""" else ""}
 </div>"""
+    }
+
+
+    // ── Static Recomposition Analysis sections ────────────────────────────────────────
+
+    private fun staticRecompositionReportsDivider(count: Int): String {
+        val plural = if (count > 1) "s" else ""
+        return """
+<div class="overdraw-divider" style="background: linear-gradient(135deg, #3182ce 0%, #2c7a7b 100%);">
+  <h2>🔬 Static Recomposition Analysis</h2>
+  <p>$count static recomposition analysis run${plural} included — unstable parameters, heavy computation, missing keys, and side-effect issues per composable.</p>
+</div>"""
+    }
+
+    private fun staticRecompositionSection(
+        entry: InstrumentationStateService.StaticRecompositionReport,
+        index: Int,
+        total: Int
+    ): String = buildString {
+        val report = entry.report
+        val ts = entry.analyzedAt.toString().take(16).replace("T", " ")
+        val perfFindings = report.findings.filter { !it.checkId.startsWith("OVERDRAW") }
+        val overdrawFindings = report.findings.filter { it.checkId.startsWith("OVERDRAW") }
+
+        appendLine("""<div class="overdraw-capture-section">""")
+        appendLine("""
+<div class="capture-header" style="background:#2c5282;">
+  <h3>🔬 Analysis $index${if (total > 1) " of $total" else ""} — <code>${report.rootComposable}</code></h3>
+  <div class="meta">
+    <div>${report.composablesScanned.size} composables scanned</div>
+    <div>$ts</div>
+  </div>
+</div>
+<div class="capture-body">""")
+
+        // Summary badges
+        appendLine("""
+<div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:16px;">
+  <span class="tag ${if (report.highCount > 0) "tag-red" else "tag-green"}">${report.highCount} HIGH</span>
+  <span class="tag ${if (report.mediumCount > 4) "tag-orange" else if (report.mediumCount > 0) "tag-yellow" else "tag-green"}">${report.mediumCount} MEDIUM</span>
+  <span class="tag tag-gray">${report.composablesScanned.size} scanned</span>
+</div>""")
+
+        // Risk score chart
+        val topRisks = report.riskScores.filter { it.score > 0 }.take(8)
+        if (topRisks.isNotEmpty()) {
+            val maxScore = topRisks.maxOf { it.score }.coerceAtLeast(1)
+            val bars = topRisks.mapIndexed { i, risk ->
+                val pct = (risk.score.toFloat() / maxScore * 180).roundToInt()
+                val color = when (risk.tier) {
+                    RiskTier.HIGH    -> "#e53e3e"
+                    RiskTier.MEDIUM  -> "#dd6b20"
+                    RiskTier.LOW     -> "#d69e2e"
+                    RiskTier.MINIMAL -> "#68d391"
+                }
+                val y = 20 + i * 28
+                """
+  <text x="140" y="${y + 13}" text-anchor="end" class="bar-label" fill="#4a5568">${risk.composableName.take(18)}</text>
+  <rect x="148" y="$y" width="$pct" height="18" fill="$color" rx="3"/>
+  <text x="${min(148 + pct + 5, 340)}" y="${y + 13}" class="bar-label" fill="#2d3748">${risk.score}pts / ${risk.tier.label}</text>"""
+            }.joinToString("\n")
+            val svgH = 20 + topRisks.size * 28 + 10
+            appendLine("""
+<h4>Risk ranking</h4>
+<p style="font-size:12px; color:#718096; margin-bottom:8px;">Score = findings × severity weight (High=3, Medium=1).</p>
+<svg width="100%" viewBox="0 0 360 $svgH" style="max-width:540px;">$bars</svg>""")
+        }
+
+        if (perfFindings.isNotEmpty() || overdrawFindings.isNotEmpty()) {
+            appendLine("<h4>Findings &amp; suggested fixes</h4>")
+            val allF = perfFindings + overdrawFindings
+            val nameCountF = allF.groupingBy { it.functionName }.eachCount()
+            allF.groupBy { "${it.filePath}::${it.functionName}" }.forEach { (_, findings) ->
+                val fname = findings.first().functionName
+                val fpath = findings.first().filePath
+                val disambig = if ((nameCountF[fname] ?: 0) > 1) {
+                    val fileName = fpath.substringAfterLast('/').substringAfterLast('\\')
+                    " <span style='font-size:11px;font-weight:400;color:#718096;'>· $fileName</span>"
+                } else ""
+                appendLine("""<h4 style="margin-top:14px;"><code>$fname</code>$disambig</h4>""")
+                appendLine("""<p class="path">$fpath</p>""")
+                findings.forEach { f ->
+                    val sev = if (f.severity == Severity.HIGH) "high" else "medium"
+                    val icon = if (f.severity == Severity.HIGH) "🔴" else "🟠"
+                    appendLine("""
+<div class="finding $sev">
+  <div style="font-weight:600; margin-bottom:6px;">$icon ${f.checkId} &nbsp;<span style="color:#718096;font-weight:400;font-size:12px;">line ${f.lineNumber}</span></div>
+  <div style="color:#4a5568;">${f.message}</div>
+  <div class="fix"><strong>Fix:</strong> ${f.suggestion}</div>
+</div>""")
+                }
+            }
+        } else {
+            appendLine("""<p style="color:#38a169; margin-top:12px; font-size:13px;">✅ No performance issues detected in <code>${report.rootComposable}</code>'s call tree.</p>""")
+        }
+
+        appendLine("</div>") // capture-body
+        appendLine("</div>") // section
+    }
+
+    // ── Overdraw Risk Analysis sections ───────────────────────────────────────────────
+
+    private fun overdrawRiskReportsDivider(count: Int): String {
+        val plural = if (count > 1) "s" else ""
+        return """
+<div class="overdraw-divider" style="background: linear-gradient(135deg, #dd6b20 0%, #c05621 100%);">
+  <h2>🎨 Static Overdraw Risk Analysis</h2>
+  <p>$count overdraw risk analysis run${plural} included — chained backgrounds, background + custom draw, and backgrounds inside lazy items.</p>
+</div>"""
+    }
+
+    private fun overdrawRiskSection(
+        entry: InstrumentationStateService.OverdrawRiskReport,
+        index: Int,
+        total: Int
+    ): String = buildString {
+        val ts = entry.analyzedAt.toString().take(16).replace("T", " ")
+        val totalRisk = entry.highCount * 3 + entry.mediumCount
+        val riskPct = min(totalRisk * 10, 100)
+        val gaugeColor = when {
+            riskPct >= 60 -> "#e53e3e"
+            riskPct >= 30 -> "#dd6b20"
+            riskPct > 0   -> "#d69e2e"
+            else          -> "#38a169"
+        }
+        val circumference = (2 * Math.PI * 40).roundToInt()
+        val dashOffset = circumference - (circumference * riskPct / 100)
+
+        appendLine("""<div class="overdraw-capture-section">""")
+        appendLine("""
+<div class="capture-header" style="background:#7b341e;">
+  <h3>🎨 Overdraw Risk ${index}${if (total > 1) " of ${total}" else ""} — <code>${entry.rootComposable}</code></h3>
+  <div class="meta">
+    <div>${entry.scannedComposables.size} composables scanned</div>
+    <div>${ts}</div>
+  </div>
+</div>
+<div class="capture-body">""")
+
+        appendLine("""
+<div style="display:flex; align-items:center; gap:24px; margin-bottom:16px; flex-wrap:wrap;">
+  <svg width="100" height="100" viewBox="0 0 100 100">
+    <circle cx="50" cy="50" r="40" fill="none" stroke="#edf2f7" stroke-width="10"/>
+    <circle cx="50" cy="50" r="40" fill="none" stroke="${gaugeColor}" stroke-width="10"
+            stroke-dasharray="${circumference}" stroke-dashoffset="${dashOffset}"
+            stroke-linecap="round" transform="rotate(-90 50 50)"/>
+    <text x="50" y="45" text-anchor="middle" font-size="18" font-weight="700" fill="${gaugeColor}">${riskPct}%</text>
+    <text x="50" y="62" text-anchor="middle" font-size="10" fill="#718096">overdraw risk</text>
+  </svg>
+  <div>
+    <p style="margin-bottom:6px;"><span class="tag tag-red">${entry.highCount} HIGH</span> &nbsp; <span class="tag tag-orange">${entry.mediumCount} MEDIUM</span></p>
+    <p style="font-size:13px; color:#4a5568; max-width:400px;">
+      Overdraw = GPU renders the same pixel more than once per frame. Use <strong>Developer Options → Show GPU Overdraw</strong> to visualize on device.
+    </p>
+    <div style="margin-top:8px; font-size:12px; color:#718096;">
+      Blue = 1× (ok) &nbsp;|&nbsp; Green = 2× &nbsp;|&nbsp; Light red = 3× &nbsp;|&nbsp; Dark red = 4×+ (fix urgently)
+    </div>
+  </div>
+</div>""")
+
+        if (entry.findings.isEmpty()) {
+            appendLine("""<p style="color:#38a169; font-size:13px;">✅ No overdraw patterns detected in <code>${entry.rootComposable}</code>'s call tree.</p>""")
+        } else {
+            appendLine("""<h4>Findings by composable</h4>""")
+            val findingRows = entry.findings.joinToString("\n") { f ->
+                val badge = when (f.checkId) {
+                    "OVERDRAW_CHAINED_BACKGROUND"    -> "<span class=\'tag tag-red\'>Chained BG</span>"
+                    "OVERDRAW_MIXED_DRAW_BACKGROUND" -> "<span class=\'tag tag-orange\'>BG + Draw</span>"
+                    "OVERDRAW_BACKGROUND_IN_LAZY"    -> "<span class=\'tag tag-yellow\'>Lazy BG</span>"
+                    else                             -> "<span class=\'tag tag-gray\'>${f.checkId}</span>"
+                }
+                """<tr>
+  <td><strong>${f.functionName}</strong><br><span class="path">${f.filePath}:${f.lineNumber}</span></td>
+  <td>${badge}</td>
+  <td style="font-size:13px;">${f.message}</td>
+  <td style="font-size:13px; color:#276749;">${f.suggestion}</td>
+</tr>"""
+            }
+            appendLine("""
+<table>
+<thead><tr><th>Composable</th><th>Type</th><th>Issue</th><th>Fix</th></tr></thead>
+<tbody>${findingRows}</tbody>
+</table>
+<p class="note" style="margin-top:12px;">⚠️ Static analysis only — use Developer Options → Show GPU Overdraw on device to confirm and measure actual pixel-level overdraw.</p>""")
+        }
+
+        appendLine("</div>") // capture-body
+        appendLine("</div>") // section
     }
 
     private fun recompositionChart(rows: List<ChartRow>, maxCount: Int): String {
@@ -248,7 +510,7 @@ object HtmlPdfReportGenerator {
                 row.count >= 10 -> "#dd6b20"
                 else -> "#68d391"
             }
-            val label = if (row.name.length > 18) row.name.take(16) + "…" else row.name
+            val label = if (row.displayLabel.length > 22) row.displayLabel.take(20) + "…" else row.displayLabel
             val y = 20 + i * 28
             """
   <g>
@@ -378,14 +640,34 @@ $bars
         appendLine("<div class='card'>")
         appendLine("<h2>All findings &amp; suggested fixes</h2>")
 
-        val byComposable = allFindings.groupBy { it.functionName }
-        for ((name, findings) in byComposable) {
-            val measuredFn = instrumented.find { it.name == name }
-            val count = measuredFn?.let { counts[it.logTag] } ?: 0
-            val countBadge = if (count > 0) " &nbsp;<span class='tag ${if (count >= 50) "tag-red" else "tag-orange"}'>$count recompositions measured</span>" else ""
+        // Group by filePath::functionName so same-named composables in different files
+        // each get their own section with the correct count and findings.
+        val byKey = allFindings.groupBy { "${it.filePath}::${it.functionName}" }
 
-            appendLine("<h3><code>$name</code>$countBadge</h3>")
-            appendLine("<p class='path'>${findings.first().filePath}</p>")
+        // Build a lookup from filePath::name -> InstrumentedFunction so count resolution
+        // is also file-aware (no name-only fallback that could attach the wrong count).
+        val instrumentedByKey = instrumented.associateBy { "${it.filePath}::${it.name}" }
+
+        // Detect name collisions so we know when to show the file path as a subtitle.
+        val nameCount = allFindings.groupingBy { it.functionName }.eachCount()
+
+        for ((key, findings) in byKey) {
+            val filePath = findings.first().filePath
+            val name     = findings.first().functionName
+            val fn       = instrumentedByKey[key]
+            val count    = fn?.let { counts[it.logTag] } ?: 0
+            val countBadge = if (count > 0)
+                " &nbsp;<span class='tag ${if (count >= 50) "tag-red" else "tag-orange"}'>$count recompositions measured</span>"
+            else ""
+
+            // Show the file path as a sub-label when two composables share a name.
+            val fileSubtitle = if ((nameCount[name] ?: 0) > 1) {
+                val fileName = filePath.substringAfterLast('/').substringAfterLast('\\')
+                " <span style='font-size:11px;font-weight:400;color:#718096;'>· $fileName</span>"
+            } else ""
+
+            appendLine("<h3><code>$name</code>$fileSubtitle$countBadge</h3>")
+            appendLine("<p class='path'>$filePath</p>")
 
             for (f in findings) {
                 val severity = if (f.severity == Severity.HIGH) "high" else "medium"

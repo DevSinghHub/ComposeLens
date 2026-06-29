@@ -4,6 +4,7 @@ import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CommonDataKeys
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.components.service
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.progress.ProgressManager
@@ -14,6 +15,7 @@ import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.testFramework.LightVirtualFile
 import com.perfcompanion.analysis.ComposablePerfAnalyzer
 import com.perfcompanion.checks.OverdrawRiskCheck
+import com.perfcompanion.instrumentation.InstrumentationStateService
 import com.perfcompanion.model.Finding
 import com.perfcompanion.model.Severity
 import org.jetbrains.kotlin.psi.KtNamedFunction
@@ -42,10 +44,21 @@ class AnalyzeOverdrawRiskAction : AnAction() {
 
                 val check = OverdrawRiskCheck()
                 val allFindings = composables.flatMap { check.analyze(it) }
+                val rootName = function.name ?: "unknown"
+                val scannedNames = composables.mapNotNull { it.name }
 
-                val markdown = buildOverdrawReport(function.name ?: "unknown", composables.mapNotNull { it.name }, allFindings)
+                val markdown = buildOverdrawReport(rootName, scannedNames, allFindings)
                 ApplicationManager.getApplication().invokeLater {
-                    openReport(project, function.name ?: "composable", markdown)
+                    // Store in session state so it is included in the Generate Report PDF
+                    val state = project.service<InstrumentationStateService>()
+                    state.recordOverdrawRiskReport(
+                        InstrumentationStateService.OverdrawRiskReport(
+                            rootComposable      = rootName,
+                            scannedComposables  = scannedNames,
+                            findings            = allFindings
+                        )
+                    )
+                    openReport(project, rootName, markdown)
                 }
             }
         })
@@ -60,8 +73,8 @@ class AnalyzeOverdrawRiskAction : AnAction() {
         appendLine("## What is overdraw?")
         appendLine()
         appendLine("Overdraw happens when the GPU draws the same pixel more than once per frame — a background " +
-            "painted, then covered by another background, then text drawn on top. The first two draws wasted " +
-            "work. On Android TV (large display, fixed GPU budget), overdraw causes visible frame drops.")
+                "painted, then covered by another background, then text drawn on top. The first two draws wasted " +
+                "work. On Android TV (large display, fixed GPU budget), overdraw causes visible frame drops.")
         appendLine()
         appendLine("Enable **Developer Options → Show GPU Overdraw** on device to visualize it:")
         appendLine("- True color = no overdraw (1x)")
@@ -122,3 +135,4 @@ class AnalyzeOverdrawRiskAction : AnAction() {
         FileEditorManager.getInstance(project).openFile(file, true)
     }
 }
+

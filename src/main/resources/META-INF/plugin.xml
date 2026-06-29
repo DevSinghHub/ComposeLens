@@ -199,6 +199,20 @@ attaching to pull requests or sharing with the team.</p>
 capturing overdraw screenshots, and measuring recomposition counts — to produce a single
 shareable document.</p>
 
+<h3>📋 Manage Reports</h3>
+<p>Opens a visual panel listing every report cached in the current session — Static Analysis,
+Recomposition Counts, and each Overdraw Capture run. Each entry shows the composable name,
+key metrics (finding counts, recomposition peak, overdraw grade and score, device, timestamp),
+and a <b>Remove</b> button that appears when you hover over the row.</p>
+<p>Clicking Remove shows a confirmation dialog explaining exactly what will be excluded from
+the final PDF (e.g. "The overdraw screenshot, pixel distribution, and HWUI layer data for
+this capture will not appear"). Only that one entry is removed — the rest of the session stays
+intact. You can remove any combination of reports before generating the final PDF.</p>
+<p>What is <b>not</b> touched: source files, git history, or checkpoint commits. Removing a
+report from the session does not undo the analysis or delete any files on disk.</p>
+<p><b>When to use:</b> before generating the PR report, to review what will be included and
+prune any captures that were taken on the wrong screen or are no longer relevant.</p>
+
 <br/>
 
 <h2>Typical workflow for a full report</h2>
@@ -215,6 +229,8 @@ shareable document.</p>
   <li>Right-click → <b>ComposeLens → Revert Recomposition Tracking</b>. Source files restored.</li>
   <li>Right-click → <b>ComposeLens → Generate PR Report (HTML/PDF)</b>. Browser opens the full
       report → <code>Cmd+P</code> → Save as PDF → attach to your pull request.</li>
+  <li>Right-click → <b>ComposeLens → Manage Reports</b>. Review the list of cached reports,
+      remove any that should not appear in the final PDF, then proceed.</li>
 </ol>
 
 <br/>
@@ -300,6 +316,11 @@ shareable document.</p>
                     description="Read recomposition counts from logcat and open a combined report"/>
 
             <separator/>
+
+            <action id="com.perfcompanion.ManageReports"
+                    class="com.perfcompanion.actions.ManageReportsAction"
+                    text="Manage Reports"
+                    description="View cached reports and remove individual ones before generating the final PDF"/>
 
             <action id="com.perfcompanion.GeneratePdfReport"
                     class="com.perfcompanion.actions.GeneratePdfReportAction"
