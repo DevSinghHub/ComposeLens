@@ -157,26 +157,3 @@ the checkpoint flow.
   durable fallback.
 - **Soft cap at 150 composables per scan**, as a safety valve against pathologically deep/wide
   call trees. The report flags it with `wasTruncated` if you hit it.
-
-## Roadmap
-
-1. ✅ Foundation — plugin skeleton, composable picker, static checks, markdown report
-2. ✅ Cross-file resolution — the call graph now follows real PSI references across the whole
-   project (any module, any file), not just same-file name matching
-3. ✅ Instrumentation — safe auto-inject/auto-revert of `SideEffect` recomposition counters,
-   with a checkpoint-commit flow for dirty trees (no manual stash required) and snapshot-based
-   revert with git verification
-4. ✅ Static risk score — no-device-needed heuristic ranking, computed from the same findings
-5. ✅ Runtime capture (recomposition) — Start/Stop Performance Capture drives the Gradle
-   build/install, auto-detects adb, clears + dumps + counts logcat tags automatically
-6. ✅ Combined report — static findings + measured counts cross-referenced in one report, with
-   automatic "hidden hotspot" / "confirmed hotspot" takeaways
-7. Overdraw screenshot capture + color-bucket scoring — not yet started
-8. Marketplace polish — packaging, licensing, configurable rule set, docs
-
-## Extending checks
-
-Add a new check by implementing `PerfCheck` in `checks/` and registering the instance in
-`ComposablePerfAnalyzer.checks`. Nothing else needs to change — the action, the report
-generator, and the call-graph walk are all check-agnostic.
-# ComposeLens
