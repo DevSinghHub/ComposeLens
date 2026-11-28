@@ -1,159 +1,117 @@
-# Compose Perf Companion
+# ComposeLens
 
-Right-click inside any `@Composable` function and run **Analyze Composable Performance** to get
-a markdown report covering this composable and everything it calls — ready to paste into a PR.
+**Find Jetpack Compose performance problems and back them up with real device data, without leaving Android Studio.** Built for Android TV and mobile.
 
-This is **Phase 1** of the build plan: static analysis only, no AI, no runtime capture yet.
-See "Roadmap" below for what's next.
+[Get it on the JetBrains Marketplace](https://plugins.jetbrains.com/plugin/32546-composelens)
 
-## What it checks today
+<!-- Add a screenshot of a finished report, then uncomment the next line:
+![ComposeLens report](docs/report.png)
+-->
 
-| Check | Severity | What it flags |
-|---|---|---|
-| `UNSTABLE_PARAMETER` | Medium | Raw `List`/`Map`/`Set`/`Array` parameters Compose can't prove are stable |
-| `MISSING_LIST_KEY` | High | `items(...)` / `itemsIndexed(...)` calls with no `key =` |
-| `UNMEMOIZED_COMPUTATION` | Medium | Sorting/filtering/mapping/regex/JSON-decode calls not wrapped in `remember`/`derivedStateOf` |
-| `SIDE_EFFECT_OUTSIDE_HANDLER` | High | Calls that look like API/repository access, made directly during composition |
+Right-click inside any `@Composable` and ComposeLens gives you the full picture of its performance risk:
 
-All four are **syntactic heuristics** over the PSI tree, not type-resolved checks — see the
-"Known limitations" note in each check's KDoc. That's a deliberate tradeoff for Phase 1: no
-dependency on the Kotlin Analysis API, so it's robust across IDE/Kotlin-plugin versions while
-we get the pipeline working end to end.
+- **Static analysis** across the whole call tree
+- **Live recomposition counts** from a real device
+- **GPU overdraw measurement** with screenshots
+- **One shareable HTML/PDF report** to attach to your pull request
 
-## Running it
+It works on physical set-top boxes and TVs, where Layout Inspector can't attach over adb.
 
-This needs to be opened in **IntelliJ IDEA Community Edition** (free, separate download from
-Android Studio) with the bundled **Plugin DevKit** enabled — that's what gives you the Gradle
-"Run Plugin" task. Android Studio itself doesn't ship Plugin DevKit, so plugin development
-happens here; the *built* plugin can later be installed into Android Studio from disk.
+## What it does
 
-1. Open this folder as a project in IntelliJ IDEA Community.
-2. Let Gradle sync (first sync downloads the IntelliJ Platform SDK — can take a few minutes).
-3. **Before first build**, open `build.gradle.kts` and update the `intellijIdea("...")` version
-   to match either:
-   - the IntelliJ Platform build your Android Studio is built on (Android Studio → Help → About
-     shows something like `Build #AI-XXX.XXXXX`, strip the prefix), or
-   - a current IntelliJ IDEA Community version, if you're just iterating here.
-4. Run the **Run Plugin** configuration (`.run/Run Plugin.run.xml`, or `./gradlew runIde`).
-   This launches a second, sandboxed IDE instance with the plugin installed.
-5. In that sandbox instance, open or create a Kotlin file — the easiest is to copy
-   `src/test/testData/sample/DemoScreen.kt` into a scratch file (`Tools → New Scratch File` →
-   Kotlin) inside the sandbox project.
-6. Place your caret inside `DemoShowRow`, right-click → **Analyze Composable Performance**.
-   You should get a report with all four checks firing.
+### Static analysis: the whole call tree, not just the function you click
 
-## Recomposition risk score (static estimate)
+The analyzer walks the real call graph from your caret, follows references across files and modules, and runs five independent checks on every composable it reaches.
 
-**Analyze Composable Performance** now also outputs a risk-ranked table, computed purely from
-this same scan's findings — no device, no running app required. Each composable's own findings
-get weighted (High = 3, Medium = 1) and summed into a score, then everything is ranked High →
-Minimal so you can see at a glance which composables in the tree carry the most risk factors.
+| Check | What it flags |
+| --- | --- |
+| **Unstable parameters** | Raw `List`, `Map`, `Set`, and `Array` parameters that stop Compose from skipping recomposition. Suggests `ImmutableList` or `@Stable` wrappers, and skips parameters already using `kotlinx.collections.immutable` types. |
+| **Missing list keys** | `items()` and `itemsIndexed()` without `key = { }`, which makes Compose recompose every item on any list change. |
+| **Unmemoized computation** | `Regex()`, `filter()`, `sortedBy()`, `map()`, and `groupBy()` running unwrapped in a composable body, so they re-run on every recomposition. Trivial literal chains like `listOf(1, 2, 3).map { }` are not flagged. |
+| **Inline data-layer construction** | `UserRepository().getUser()` creates a new object on every recomposition. Only constructor-then-chain patterns are flagged, never stored references like `viewModel.load()`. |
+| **GPU overdraw risk** | Chained `.background().background()`, `background()` mixed with `drawBehind { }` on one element, and backgrounds inside lazy-list item scopes. |
 
-**This is explicitly a heuristic, not a measurement.** It cannot tell you how many times
-anything actually recomposes — only a real device run via Inject Recomposition Tracking
-produces an actual count. The report says this out loud too, so it can't get mistaken for
-measured data if it ends up in a PR or a slide.
+### Risk scoring
 
-Scoring is computed per actual PSI function, not by grouping findings by name afterward —
-two composables can share a name (overloads, or same name in different files), and a
-name-based grouping would silently merge their scores together. Worth knowing if you extend
-`RecompositionRiskScorer`.
+Every composable gets a weighted score (HIGH finding = 3 points, MEDIUM = 1) and the tree is ranked, so you know where to start. This is a static estimate. It is not a measurement. Only a real device run gives actual recomposition counts.
 
-## Instrumentation: getting real recomposition counts
+### Runtime overdraw capture
 
-This is separate from **Analyze Composable Performance** — it doesn't read data, it temporarily
-*writes* `SideEffect` log counters into your source so you can capture real recomposition
-counts from a running app. Right-click → **Compose Perf Companion** submenu:
+ComposeLens turns on Android's GPU overdraw visualization, takes a screenshot with `adb exec-out screencap`, and scores every pixel by overdraw depth:
 
-1. **Inject Recomposition Tracking** — walks the same reachable-composable set as the analyzer,
-   computes and stashes a static report from it (for the combined report later), snapshots every
-   touched file's original text in memory, then inserts
-   `SideEffect { android.util.Log.d("RECOMP_<name>_<hash>", "recomposed") }` as the first
-   statement of each composable's body, adding the `SideEffect` import if needed. A dialog lists
-   every tag it created.
+| Color | Meaning |
+| --- | --- |
+| True color | 1x draw, no overdraw |
+| Blue | 2x, acceptable |
+| Green | 3x, investigate |
+| Light red | 4x, problematic |
+| Dark red | 5x or more, fix urgently |
 
-   **Per-repository git handling.** Touched composables can span more than one git repository
-   (e.g. a shared design-system module checked out separately from the app) — each file's git
-   root is detected independently rather than assuming the whole project is one repo. For each
-   *distinct* repo with uncommitted changes to tracked files, you're asked once (listing every
-   affected repo) whether to use the checkpoint flow there: your pending changes get committed as
-   a checkpoint (hooks skipped — it's an internal safety snapshot, not a real commit), then
-   instrumentation lands as its own separate commit on top, scoped to that repo. A repo that's
-   already clean gets no commits at all — that path is untouched. Files outside any git repo are
-   still instrumented and still revert correctly from the in-memory snapshot; they just don't get
-   the checkpoint-commit safety net, and the dialog tells you if that happened.
+You get a weighted overdraw score and the pixel breakdown, cross-referenced with the static overdraw findings for the same composable. Overdraw visualization is always switched off after the capture, so the device is never left in debug mode.
 
-2. **Start Performance Capture** — auto-detects `adb` (via `ANDROID_HOME`/`ANDROID_SDK_ROOT`,
-   the common macOS SDK path, or PATH). If multiple devices/emulators are connected, asks which
-   one to use. Clears logcat on the selected device, then shows a dialog with build requirements:
-   - **All builds (debug, profile, release):** the plugin injects `SideEffect { println("RECOMP_...") }`.
-     `println` routes to `logcat` as `I/System.out: RECOMP_...` and is a standard JVM call — ProGuard
-     and R8 never strip it, regardless of your minification config. No ProGuard rules needed, no build
-     variant restrictions.
-3. **Run your app yourself** and perform the journey you want to measure. The plugin doesn't
-   drive the build or install — your project's Gradle/flavor setup stays entirely yours.
-4. **Stop Capture & Show Report** — dumps logcat, counts occurrences per `RECOMP_` tag, and opens
-   a **combined report** with three parts:
-   - **Key takeaways** — auto-lists "hidden hotspots" (high measured count, zero static findings
-     of their own — invisible to static analysis alone) and "confirmed hotspots" (high count
-     *with* findings that plausibly explain it).
-   - **Suggested fixes** — for every composable worth a look (has its own findings, or a notable
-     measured count), the specific finding + fix for composables that have findings, or a
-     generic "likely culprit" checklist (missing list keys, unstable params passed down,
-     un-remembered lambdas, over-broad state reads) for hidden hotspots — plus, if there's a
-     `MISSING_LIST_KEY`/`UNSTABLE_PARAMETER` finding elsewhere in the same tree, it's listed as a
-     *possible, unconfirmed* related cause rather than stated as the answer (this report doesn't
-     trace call-graph edges yet, so it won't claim a causal link it didn't verify).
-   - **Full breakdown** — the complete ranked table, for reference.
-5. **Revert Recomposition Tracking** — restores every touched file from the in-memory snapshot
-   (this is the actual content-restore mechanism regardless of which repos used the checkpoint
-   flow). Then, per repo that used the checkpoint flow: unwinds both commits via
-   `git reset --soft`, **but only if nothing else was committed in that repo in the meantime** —
-   if you committed real work there during the capture window, that repo's unwind is skipped
-   automatically rather than risk destroying it, and you're told to drop the instrumentation
-   commit manually instead. Repos that were already clean just get a plain `git status` check,
-   same as before. In the happy path across all repos, this means everything ends up looking
-   exactly as it did before you ran Inject — no new commits anywhere, pending changes back to
-   uncommitted.
+### Live recomposition counting
 
-You can repeat steps 2–4 multiple times against the same instrumentation (e.g. comparing two
-different journeys) before reverting — Start Capture just clears logcat again each time.
+ComposeLens adds `SideEffect { println("RECOMP_...") }` to every composable in the call tree, commits your pending changes as a git checkpoint so everything is reversible, runs the app on a device, then reads logcat and counts recompositions per composable. Results are matched against the static findings:
 
-If the IDE crashes mid-instrumentation, the in-memory snapshot is gone — but for any repo that
-used the checkpoint flow, its checkpoint and instrumentation commits are sitting safely in that
-repo's `git log` either way (a durability upgrade over pure in-memory state: a crash can't lose
-committed work). Recovery is `git log` in the affected repo to find the commits, then
-`git reset --soft <preCheckpointSha>` yourself, or `git checkout -- .` for repos that didn't use
-the checkpoint flow.
+- **Confirmed hotspot:** high count and static findings. Fix these first.
+- **Hidden hotspot:** high count but no static findings, for example state read in a parent scope.
+
+Git safety: per-repo checkpoint commits with hooks skipped, multi-repo support, and rollback if any repo's checkpoint fails.
+
+## Menu actions
+
+All actions live under **ComposeLens** in the editor right-click menu. Put your caret inside a `@Composable` body first.
+
+| Action | What it does |
+| --- | --- |
+| **Analyze Composable Performance** | Runs all five checks across the call tree, opens an inline report with check, severity, file, line, and a fix suggestion, plus the risk ranking. Scans are capped at 150 composables. Run this first on any new screen or before a PR. |
+| **Analyze Overdraw Risks** | Runs only the three overdraw checks and opens a dedicated report. Use it after jank reports on TV or when auditing list-heavy screens. |
+| **Capture Overdraw Screenshot** | Two steps. Run it once to detect `adb`, pick a device, and enable overdraw visualization. Open the screen you want to measure, then run it again to take the screenshot, score it, switch visualization off, and open a report with the annotated screenshot, pixel breakdown, GPU layer data, and matching static findings. |
+| **Inject Recomposition Tracking** | Adds the counters to every composable in the tree after a git checkpoint. |
+| **Start Performance Capture** | Clears logcat, optionally runs a Gradle install task (`installDebug` or custom), and remembers the device for later steps. |
+| **Stop Capture & Show Report** | Reads logcat, counts `RECOMP_*` tags per composable, and opens a combined report with confirmed and hidden hotspots. |
+| **Revert Recomposition Tracking** | Removes all counters and restores your files, using in-memory snapshots and a git soft-reset to the pre-inject commit, so it still works after an IDE crash. Always revert before committing. |
+| **Generate PR Report (HTML/PDF)** | Builds one self-contained HTML report: findings table, risk ranking, top-15 recomposition chart, overdraw screenshots with pixel breakdowns, and the full findings list with file paths and line numbers. It opens in your browser. Press `Cmd+P` or `Ctrl+P` and choose **Save as PDF** to attach it to a pull request. |
+| **Manage Reports** | Lists every report cached in the session. Remove any you don't want in the final PDF, such as a capture taken on the wrong screen. Source files and git history are never touched. |
+
+## Typical workflow
+
+1. Open the file with the screen-level composable and put your caret inside it.
+2. **Analyze Composable Performance** and review the findings.
+3. **Inject Recomposition Tracking**, then **Start Performance Capture**.
+4. Use the screen on the device: scroll, interact, trigger the states you care about.
+5. **Stop Capture & Show Report** to see recomposition counts.
+6. **Capture Overdraw Screenshot** on the screens you want to check.
+7. **Revert Recomposition Tracking** to restore your source.
+8. **Manage Reports** to prune anything irrelevant, then **Generate PR Report** and save it as a PDF for your pull request.
+
+## Install
+
+1. In Android Studio, open **Settings → Plugins → Marketplace**.
+2. Search for **ComposeLens**, click **Install**, and restart the IDE.
+
+### Requirements
+
+- Android Studio Hedgehog (2023.1) or newer, or IntelliJ IDEA with the Kotlin plugin
+- For runtime features: `adb` on your PATH or `ANDROID_HOME` set
+- For recomposition tracking: the project must be in a git repository
 
 ## Known limitations
 
-- **Heuristic checks, not resolved.** The four checks themselves still match on text/name
-  patterns (e.g. a function literally named `filter`, a type literally starting with `List<`).
-  Expect occasional false positives; treat findings as "worth a second look," not an automatic
-  verdict.
-- **`SIDE_EFFECT_OUTSIDE_HANDLER` matches the call name, not the receiver.** `UserRepository().getUser()`
-  gets flagged because the matched text is `UserRepository`. A correctly-injected
-  `userRepository.getUser()` or `viewModel.loadUser()` won't be flagged — which is often the
-  right call (that's normal MVVM), but means this check can't catch a leaky abstraction with an
-  innocuous-looking name.
-- **The combined report flags hidden hotspots but can't trace them to a specific cause.** It can
-  tell you a composable recomposes a lot with no static findings of its own, and it can point at
-  *candidate* findings elsewhere in the tree, but it can't yet confirm which upstream composable
-  is the actual cause — that needs call-graph edge tracking, which isn't built.
-- **Capture doesn't auto-launch the app.** Start Performance Capture builds, installs, and
-  clears logcat, but you still tap the app icon (or hit Run in Android Studio separately)
-  yourself — auto-launching the right activity reliably across arbitrary manifest/flavor setups
-  was judged not worth the fragility for v1.
-- **No overdraw capture yet.** Recomposition counts are wired in; overdraw screenshot + color-bucket
-  scoring is still on the roadmap.
-- **Checkpoint flow assumes nothing else touches tracked files in that repo during the brief
-  inject window** (e.g. another process modifying a tracked config file between the checkpoint
-  and instrumentation commits). Low-probability in normal single-developer use; not specifically
-  guarded against.
-- **Instrumentation snapshot is session-only, in memory** — the actual content-restore mechanism,
-  regardless of which repos used the checkpoint flow. Restart the IDE mid-instrumentation and you
-  lose that bookkeeping; any repo's git commits (if the checkpoint flow ran there) are the
-  durable fallback.
-- **Soft cap at 150 composables per scan**, as a safety valve against pathologically deep/wide
-  call trees. The report flags it with `wasTruncated` if you hit it.
+- The static checks are heuristics based on syntax and name patterns, not full type resolution. Expect occasional false positives and treat findings as "worth a second look."
+- The scan stops at library boundaries and is capped at 150 composables. The report tells you if the cap was hit.
+- A hidden hotspot can't yet be traced to a specific cause, because call-graph edges aren't tracked. The report points at candidates and doesn't claim a link it can't verify.
+- The recomposition instrumentation snapshot lives in memory. After an IDE crash, the git checkpoint commits are the fallback: run **Revert Recomposition Tracking** again, or `git reset --soft <preCheckpointSha>` in the affected repo.
+
+## Build from source
+
+You need **IntelliJ IDEA Community Edition** with the bundled **Plugin DevKit**. Android Studio doesn't ship Plugin DevKit, so plugin development happens in IntelliJ and the built plugin can then be installed into Android Studio.
+
+1. Open this folder in IntelliJ IDEA Community and let Gradle sync.
+2. In `build.gradle.kts`, set the `intellijIdea("...")` version to match your Android Studio build (**Help → About**) or a current IDEA Community version.
+3. Run the **Run Plugin** configuration, or `./gradlew runIde`, to launch a sandboxed IDE with the plugin installed.
+4. Open `src/test/testData/sample/DemoScreen.kt` in the sandbox, put the caret inside `DemoShowRow`, and run **Analyze Composable Performance**.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).
